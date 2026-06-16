@@ -1,0 +1,103 @@
+# Iceberg Lakehouse PoC -- MinIO (storage) + Nessie (catalog) + Spark (engine)
+#
+#   docker compose up -d --build        # start storage + catalog, build Spark image
+#   ./run_all.sh                         # run the full demo end-to-end
+#
+# Ports exposed on the host:
+#   MinIO S3 API      -> localhost:9000
+#   MinIO console     -> localhost:9001   (admin / password)
+#   Nessie API + UI   -> localhost:19120
+
+services:
+  minio:
+    image: minio/minio:RELEASE.2024-11-07T00-52-20Z
+    container_name: poc-minio
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: admin
+      MINIO_ROOT_PASSWORD: password
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    volumes:
+      - minio-data:/data
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    networks: [lakehouse]
+
+  # Creates the `warehouse` bucket once MinIO is healthy, then exits.
+  minio-init:
+    image: minio/mc:RELEASE.2024-11-05T11-29-45Z
+    container_name: poc-minio-init
+    depends_on:
+      minio:
+        condition: service_healthy
+    entrypoint: >
+      /bin/sh -c "
+      mc alias set local http://minio:9000 admin password &&
+      mc mb -p local/warehouse &&
+      mc anonymous set none local/warehouse &&
+      echo 'bucket warehouse ready';
+      "
+    networks: [lakehouse]
+
+  nessie:
+    image: ghcr.io/projectnessie/nessie:0.99.0
+    container_name: poc-nessie
+    depends_on:
+      minio-init:
+        condition: service_completed_successfully
+    ports:
+      - "19120:19120"
+    environment:
+      # Versioned metadata store -- in-memory is fine for a PoC.
+      nessie.version.store.type: IN_MEMORY
+      # Integrated Iceberg REST catalog -> lets PyIceberg/DuckDB read the same tables.
+      nessie.catalog.default-warehouse: warehouse
+      nessie.catalog.warehouses.warehouse.location: s3://warehouse/
+      nessie.catalog.service.s3.default-options.region: us-east-1
+      nessie.catalog.service.s3.default-options.endpoint: http://minio:9000/
+      nessie.catalog.service.s3.default-options.path-style-access: "true"
+      nessie.catalog.service.s3.default-options.access-key.name: admin
+      nessie.catalog.service.s3.default-options.access-key.secret: password
+    healthcheck:
+      test: ["CMD", "sh", "-c", "exec 3<>/dev/tcp/localhost/19120"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    networks: [lakehouse]
+
+  spark:
+    build: ./spark
+    image: iceberg-poc-spark:latest
+    container_name: poc-spark
+    depends_on:
+      nessie:
+        condition: service_healthy
+    environment:
+      NESSIE_URI: http://nessie:19120/api/v2
+      NESSIE_REST_URI: http://nessie:19120/iceberg/main
+      WAREHOUSE: s3://warehouse/
+      S3_ENDPOINT: http://minio:9000
+      S3_ENDPOINT_EXTERNAL: http://minio:9000
+      AWS_ACCESS_KEY_ID: admin
+      AWS_SECRET_ACCESS_KEY: password
+      AWS_REGION: us-east-1
+      DATA_DIR: /data
+      PYTHONPATH: /app/scripts
+    volumes:
+      - ./scripts:/app/scripts
+      - ./data:/data
+    # Keep the container alive so we can exec spark-submit into it on demand.
+    command: ["tail", "-f", "/dev/null"]
+    networks: [lakehouse]
+
+volumes:
+  minio-data:
+
+networks:
+  lakehouse:
+    driver: bridge

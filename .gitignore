@@ -1,0 +1,6 @@
+# generated artifacts
+data/*.csv
+__pycache__/
+*.pyc
+.ivy2/
+spark-warehouse/
