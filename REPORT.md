@@ -78,19 +78,9 @@ demo, 20 initial batches, and an 11-row CDC delta.
 
 ---
 
-## 5. How to run
 
-```bash
-make up      # build the Spark image, start MinIO + Nessie + Spark
-make demo    # generate seed data and run all 8 steps end-to-end
-```
 
-Inspect while it runs: MinIO console at `localhost:9001`, Nessie UI at `localhost:19120`.
-`make reset` wipes volumes for a clean start.
-
----
-
-## 6. Caveats & next steps
+## 5. Caveats & next steps
 
 - In-memory Nessie store and single-node Spark — for production: back Nessie with a
   real DB (RocksDB/JDBC), run Spark on a cluster, use real S3/GCS.
